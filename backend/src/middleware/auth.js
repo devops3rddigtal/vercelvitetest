@@ -1,5 +1,7 @@
 import jwt from "jsonwebtoken";
-import User from "../models/User.js";
+import { loadCollection } from "../lib/storage.js";
+
+export const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email, role: u.role });
 
 export const protect = async (req, res, next) => {
   try {
@@ -8,8 +10,11 @@ export const protect = async (req, res, next) => {
     if (!token) return res.status(401).json({ message: "Not authorized" });
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = await User.findById(decoded.id);
-    if (!req.user) return res.status(401).json({ message: "User not found" });
+    const users = await loadCollection("users");
+    const user = users.find((u) => u.id === decoded.id);
+    if (!user) return res.status(401).json({ message: "User not found" });
+
+    req.user = publicUser(user);
     next();
   } catch {
     res.status(401).json({ message: "Invalid or expired token" });
