@@ -2,17 +2,37 @@ import fs from "fs/promises";
 import path from "path";
 import { put, get, del } from "@vercel/blob";
 
-// On Vercel (Blob store connected) -> Vercel Blob. Locally without credentials -> backend/.data
-const useBlob = () => Boolean(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
-const LOCAL_DIR = path.resolve(process.cwd(), ".data");
+// ---------- Which backend to use ----------
+// Vercel Blob when credentials exist. Local folder only for local development.
+function blobToken() {
+  if (process.env.BLOB_READ_WRITE_TOKEN) return process.env.BLOB_READ_WRITE_TOKEN;
+  // Blob store connected with a custom env prefix, e.g. APPDATA_READ_WRITE_TOKEN
+  const key = Object.keys(process.env).find((k) => k.endsWith("_READ_WRITE_TOKEN"));
+  return key ? process.env[key] : undefined;
+}
 
+const useBlob = () => Boolean(blobToken() || process.env.BLOB_STORE_ID);
+
+function assertStorageReady() {
+  if (process.env.VERCEL && !useBlob()) {
+    throw new Error(
+      "Vercel Blob is not connected to this project. Connect a Blob store (Storage tab) and redeploy."
+    );
+  }
+}
+
+// Options shared by every Blob call
+const blobOpts = () => (blobToken() ? { token: blobToken() } : {});
+
+const LOCAL_DIR = path.resolve(process.cwd(), ".data");
 const isNotFound = (err) => /notfound/i.test(err?.name || "") || /not found/i.test(err?.message || "");
 
 // ---------- JSON ----------
 export async function readJson(key, fallback) {
+  assertStorageReady();
   if (useBlob()) {
     try {
-      const file = await get(key, { access: "private", useCache: false });
+      const file = await get(key, { access: "private", useCache: false, ...blobOpts() });
       if (!file) return fallback;
       return JSON.parse(await new Response(file.stream).text());
     } catch (err) {
@@ -29,6 +49,7 @@ export async function readJson(key, fallback) {
 }
 
 export async function writeJson(key, data) {
+  assertStorageReady();
   const body = JSON.stringify(data);
   if (useBlob()) {
     await put(key, body, {
@@ -36,6 +57,7 @@ export async function writeJson(key, data) {
       allowOverwrite: true,
       addRandomSuffix: false,
       contentType: "application/json",
+      ...blobOpts(),
     });
     return;
   }
@@ -47,11 +69,13 @@ export async function writeJson(key, data) {
 // ---------- Files (images) ----------
 // Returns a reference string that can later be passed to deleteFile()
 export async function putFile(key, buffer, contentType) {
+  assertStorageReady();
   if (useBlob()) {
     const blob = await put(key, buffer, {
       access: "private",
       addRandomSuffix: false,
       contentType,
+      ...blobOpts(),
     });
     return blob.url;
   }
@@ -62,9 +86,10 @@ export async function putFile(key, buffer, contentType) {
 }
 
 export async function getFile(key) {
+  assertStorageReady();
   if (useBlob()) {
     try {
-      const file = await get(key, { access: "private" });
+      const file = await get(key, { access: "private", ...blobOpts() });
       if (!file) return null;
       return Buffer.from(await new Response(file.stream).arrayBuffer());
     } catch (err) {
@@ -83,7 +108,7 @@ export async function getFile(key) {
 export async function deleteFile(ref) {
   if (!ref) return;
   try {
-    if (useBlob()) await del(ref);
+    if (useBlob()) await del(ref, blobOpts());
     else await fs.unlink(path.join(LOCAL_DIR, ref));
   } catch (err) {
     console.error("deleteFile failed:", err.message);
